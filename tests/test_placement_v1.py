@@ -151,9 +151,32 @@ class Placement(unittest.TestCase):
             place(plane(), [obj("far", pos=(20, 0))])
         with self.assertRaisesRegex(PlacementError, "pixel_size"):
             asset_frame({"kind": "sprite_2d", "pixel_size": [0, 4]}, (1, 1, 1))
-        self.assertAlmostEqual(asset_frame({"kind": "sprite_2d", "pixel_size": [32, 32]}, (1, 2, 1))["aspect_error"], -0.5)
+        stretch = {"fit": "stretch"}
+        self.assertAlmostEqual(asset_frame({"kind": "sprite_2d", "pixel_size": [32, 32]}, (1, 2, 1), stretch)["aspect_error"], -0.5)
         self.assertAlmostEqual(asset_frame({"kind": "mesh_3d", "aabb_min": [0, 0, 0], "aabb_max": [1, 1, 2]},
-                                           (1, 1, 1))["aspect_error"], 1.0)
+                                           (1, 1, 1), stretch)["aspect_error"], 1.0)
+        for bad in ({"fit": "squash"}, {"height_m": 0}, {"height_m": True}, {"fit": "stretch", "height_m": 2}):
+            with self.assertRaisesRegex(PlacementError, "presentation"):
+                asset_frame({"kind": "sprite_2d", "pixel_size": [8, 8]}, (1, 1, 1), bad)
+
+    def test_artwork_keeps_its_proportions_unless_stretch_is_asked_for(self):
+        square = {"kind": "sprite_2d", "pixel_size": [84, 84]}
+        tall_collider = (2.6, 6.2, 2.6)
+        f = asset_frame(square, tall_collider)                            # default: uniform, physical height
+        self.assertEqual((f["scale"][0], f["aspect_error"]), (f["scale"][1], 0.0))
+        self.assertAlmostEqual(f["visual_size_m"][0], 6.2)
+        self.assertAlmostEqual(f["visual_size_m"][1], 6.2)
+        f = asset_frame(square, tall_collider, {"height_m": 3.0})        # its own visual height
+        self.assertEqual([round(v, 9) for v in f["visual_size_m"]], [3.0, 3.0, 0.0])
+        f = asset_frame(square, tall_collider, {"fit": "stretch"})       # explicit: the old fit-to-collider
+        self.assertEqual([round(v, 9) for v in f["visual_size_m"]], [2.6, 6.2, 0.0])
+        mesh = {"kind": "mesh_3d", "aabb_min": [-1, 0, -1], "aabb_max": [1, 4, 1]}
+        f = asset_frame(mesh, (3.0, 2.0, 3.0))
+        self.assertEqual([round(v, 9) for v in f["visual_size_m"]], [1.0, 2.0, 1.0])
+        # the collider and footprint stay the physical dimensions; the visual still stands on the ground
+        _, p = self.one(plane(), obj("s", dims=tall_collider, presentation="billboard", asset=square))
+        self.assertEqual(p["collision"]["size_m"], list(tall_collider))
+        self.assertAlmostEqual(p["visual"]["origin"][1], 3.1)            # quad centre: half of 6.2 m drawn height
 
 
 if __name__ == "__main__":

@@ -142,31 +142,51 @@ class Ground:
 
 # ── assets and footprints ────────────────────────────────────────────────────
 
-def asset_frame(asset: dict[str, Any] | None, dims: tuple[float, float, float]) -> dict[str, Any]:
+FITS = {"uniform", "stretch"}
+
+
+def asset_frame(asset: dict[str, Any] | None, dims: tuple[float, float, float],
+                presentation: dict[str, Any] | None = None) -> dict[str, Any]:
     """Scale and local anchor points for an external asset, in its own units.
 
     sprite_2d: {"kind": "sprite_2d", "pixel_size": [w, h]}: a quad, origin at its centre, y up, one unit per pixel.
     mesh_3d:   {"kind": "mesh_3d", "aabb_min": [x, y, z], "aabb_max": [x, y, z]} in mesh units.
     None:      a unit box sized by the declared dimensions (no external asset yet).
+
+    Visual size is independent of the physical dimensions (which size the collider and footprint only):
+      presentation.fit "uniform" (default): one scale on every axis, so the artwork keeps its proportions; the
+          visual is presentation.height_m tall, or the physical height when that is not given.
+      presentation.fit "stretch": each axis fitted to the physical dimensions (non-uniform). Explicit only.
+    visual_size_m is what is drawn, in metres; aspect_error is how far the artwork is distorted (0 when uniform).
     """
     w, h, d = dims
+    pres = presentation or {}
+    fit, height_m = pres.get("fit", "uniform"), pres.get("height_m")
+    if fit not in FITS:
+        raise PlacementError(f"presentation.fit must be one of {sorted(FITS)}, not {fit!r}")
+    if height_m is not None and (fit != "uniform" or isinstance(height_m, bool)
+                                 or not isinstance(height_m, (int, float)) or height_m <= 0):
+        raise PlacementError("presentation.height_m must be a positive number, and only with fit uniform")
     if asset is None:
         return {"kind": "box", "scale": (1.0, 1.0, 1.0), "lo": (-w / 2, 0.0, -d / 2), "hi": (w / 2, h, d / 2),
-                "aspect_error": 0.0}
+                "aspect_error": 0.0, "visual_size_m": (w, h, d)}
     if asset.get("kind") == "sprite_2d":
         pw, ph = asset.get("pixel_size") or (0, 0)
         if pw <= 0 or ph <= 0:
             raise PlacementError("sprite_2d needs a positive pixel_size [w, h]")
-        scale = (w / pw, h / ph, 1.0)
+        k = float(height_m or h) / ph
+        scale = (w / pw, h / ph, 1.0) if fit == "stretch" else (k, k, 1.0)
         return {"kind": "sprite_2d", "scale": scale, "lo": (-pw / 2, -ph / 2, 0.0), "hi": (pw / 2, ph / 2, 0.0),
-                "aspect_error": (w / h) / (pw / ph) - 1.0}
+                "aspect_error": (scale[0] / scale[1]) - 1.0, "visual_size_m": (pw * scale[0], ph * scale[1], 0.0)}
     if asset.get("kind") == "mesh_3d":
         lo, hi = tuple(asset.get("aabb_min") or ()), tuple(asset.get("aabb_max") or ())
         if len(lo) != 3 or len(hi) != 3 or any(hi[i] - lo[i] <= 0 for i in range(3)):
             raise PlacementError("mesh_3d needs aabb_min < aabb_max on every axis")
-        scale = tuple(dims[i] / (hi[i] - lo[i]) for i in (0, 1, 2))
+        k = float(height_m or h) / (hi[1] - lo[1])
+        scale = tuple(dims[i] / (hi[i] - lo[i]) for i in (0, 1, 2)) if fit == "stretch" else (k, k, k)
         return {"kind": "mesh_3d", "scale": scale, "lo": lo, "hi": hi,
-                "aspect_error": max(scale) / min(scale) - 1.0}
+                "aspect_error": max(scale) / min(scale) - 1.0,
+                "visual_size_m": tuple((hi[i] - lo[i]) * scale[i] for i in (0, 1, 2))}
     raise PlacementError(f"asset kind must be sprite_2d or mesh_3d, not {asset.get('kind')!r}")
 
 
@@ -263,11 +283,12 @@ def place(ground: Ground | None, objects: list[dict[str, Any]], *, support_toler
         dims = tuple(float(o["dimensions_m"][k]) for k in ("width", "height", "depth"))
         yaw = float(p["rotation_y_deg"])
         corners = footprint(o["position_xz"], dims[0], dims[2], yaw)
-        frame = asset_frame(o.get("asset"), dims)
+        frame = asset_frame(o.get("asset"), dims, o.get("presentation"))
         x, z = map(float, o["position_xz"])
         result: dict[str, Any] = {"id": oid, "mode": mode, "footprint_xz": [list(c) for c in corners],
                                   "asset_kind": frame["kind"], "scale": list(frame["scale"]),
-                                  "aspect_error": round(frame["aspect_error"], 6), "violations": []}
+                                  "aspect_error": round(frame["aspect_error"], 6),
+                                  "visual_size_m": [round(v, 6) for v in frame["visual_size_m"]], "violations": []}
         bad = result["violations"].append
         under = p.get("on_object")
         if under is not None:
